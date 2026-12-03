@@ -7,7 +7,7 @@ import enum
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Enum, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, Enum, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -287,6 +287,57 @@ class Application(IdMixin, TimestampMixin, Base):
     offer_note: Mapped[str | None] = mapped_column(String(600))
     student_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("students.id", ondelete="SET NULL"))
     history: Mapped[list] = mapped_column(JSON, default=list)                  # [{at, text, by}]
+
+
+class EntranceExam(IdMixin, TimestampMixin, Base):
+    """A common entrance exam: one sitting, many centres, an exam number and PIN for every candidate, a cut-off."""
+    __tablename__ = "entrance_exams"
+
+    school_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))                            # "Common Entrance 2027/2028"
+    levels: Mapped[list] = mapped_column(JSON, default=list)                  # classes it is for: ["JSS 1"]
+    sit_on: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    subjects: Mapped[list] = mapped_column(JSON, default=list)                # [{"name": "Mathematics", "max": 100}]
+    prefix: Mapped[str] = mapped_column(String(12))                           # exam numbers: JMC27/03/0145
+    status: Mapped[str] = mapped_column(String(12), default="setup")          # setup, open (registering), closed (sat), published
+    auto_register: Mapped[bool] = mapped_column(Boolean, default=True)       # online applicants get a number at once
+    instructions: Mapped[str | None] = mapped_column(Text)                    # what to bring, when to arrive
+    cut_off: Mapped[float | None] = mapped_column(Float)                      # pass mark: average %
+    places: Mapped[int | None] = mapped_column(Integer)                       # at most this many pass (best first)
+    show_scores: Mapped[bool] = mapped_column(Boolean, default=True)         # families see marks, or only pass / not
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    history: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class ExamCentre(IdMixin, TimestampMixin, Base):
+    __tablename__ = "exam_centres"
+
+    exam_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("entrance_exams.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(4))                              # "03"
+    name: Mapped[str] = mapped_column(String(120))                            # "Lagos (Ikeja)"
+    address: Mapped[str | None] = mapped_column(String(250))
+    capacity: Mapped[int | None] = mapped_column(Integer)
+    supervisor: Mapped[str | None] = mapped_column(String(120))
+    phone: Mapped[str | None] = mapped_column(String(32))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ExamCandidate(IdMixin, TimestampMixin, Base):
+    """One applicant sitting one exam: exam number, PIN, centre, marks and result."""
+    __tablename__ = "exam_candidates"
+    __table_args__ = (UniqueConstraint("exam_id", "application_id", name="uq_exam_candidate"), UniqueConstraint("exam_id", "number", name="uq_exam_number"))
+
+    exam_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("entrance_exams.id", ondelete="CASCADE"), index=True)
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), index=True)
+    centre_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("exam_centres.id", ondelete="SET NULL"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    number: Mapped[str] = mapped_column(String(30))
+    pin: Mapped[str] = mapped_column(String(8))
+    absent: Mapped[bool] = mapped_column(Boolean, default=False)
+    scores: Mapped[dict] = mapped_column(JSON, default=dict)                  # {"Mathematics": 64, "English": 71}
+    average: Mapped[float | None] = mapped_column(Float)                      # % across subjects
+    position: Mapped[str | None] = mapped_column(String(10))
+    result: Mapped[str | None] = mapped_column(String(10))                    # pass, fail, absent (once published)
 
 
 class ApplicationDoc(IdMixin, TimestampMixin, Base):

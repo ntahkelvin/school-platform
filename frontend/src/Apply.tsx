@@ -8,17 +8,24 @@ export interface PublicSchool {
   name: string; logo: string | null; colour: string | null; motto: string | null; address: string | null; phone: string | null; email: string | null;
   open: boolean; session: string | null; levels: string[]; intro: string | null; form_fee: number | null; test_on: string | null; test_venue: string | null;
   boarding: boolean; doc_kinds: Record<string, string>;
+  exam?: { name: string; sit_on: string | null; levels: string[]; subjects: string[]; centres: { id: string; code: string; name: string; address: string | null }[] } | null;
+}
+export interface ExamSlip {
+  exam: string; number: string; pin: string | null; name: string; level: string; sit_on: string | null; centre: { name: string; address: string | null; phone: string | null } | null;
+  instructions: string | null; subjects: string[]; photo: string | null; published: boolean;
+  result?: { result: string | null; average: number | null; position: string | null; scores: Record<string, string> | null; text: string };
 }
 interface Status {
   number: string; name: string; level: string; status: string; label: string; text: string; steps: string[]; step: number | null;
   test: { on: string | null; venue: string | null } | null; offer: { class_name: string; boarding: boolean; expires: string | null; note: string | null; session: string | null } | null;
-  can_respond: boolean; documents: string[]; school: { name: string; phone: string | null };
+  can_respond: boolean; documents: string[]; school: { name: string; phone: string | null }; exam: ExamSlip | null;
 }
 export type ApplyData = Record<string, string | boolean | null>;
 
 const pub = {
   info: (code: string) => request<PublicSchool>(`/api/public/apply/${code}`),
-  apply: (code: string, body: ApplyData) => request<{ number: string; track_code: string; name: string }>(`/api/public/apply/${code}`, { method: "POST", body: JSON.stringify(body) }),
+  result: (code: string, number: string, pin: string) => request<ExamSlip & { school: { name: string; phone: string | null } }>(`/api/public/apply/${code}/exam-result?number=${encodeURIComponent(number)}&pin=${encodeURIComponent(pin)}`),
+  apply: (code: string, body: ApplyData) => request<{ number: string; track_code: string; name: string; exam: ExamSlip | null }>(`/api/public/apply/${code}`, { method: "POST", body: JSON.stringify(body) }),
   status: (code: string, number: string, track: string) => request<Status>(`/api/public/apply/${code}/status?number=${encodeURIComponent(number)}&track=${encodeURIComponent(track)}`),
   respond: (code: string, number: string, track: string, accept: boolean) =>
     request<{ status: string }>(`/api/public/apply/${code}/respond`, { method: "POST", body: JSON.stringify({ number, track, accept }) }),
@@ -52,8 +59,8 @@ const EMPTY: ApplyData = { first_name: "", middle_name: "", last_name: "", gende
   sibling_note: "", heard_from: "", website: "" };
 
 /** The application form, used by families online and by the school office for walk-ins. */
-export function ApplyForm({ levels, boarding, onSubmit, submitLabel = "Send application", initial }: {
-  levels: string[]; boarding: boolean; onSubmit: (d: ApplyData) => Promise<void>; submitLabel?: string; initial?: ApplyData;
+export function ApplyForm({ levels, boarding, onSubmit, submitLabel = "Send application", initial, exam }: {
+  levels: string[]; boarding: boolean; onSubmit: (d: ApplyData) => Promise<void>; submitLabel?: string; initial?: ApplyData; exam?: PublicSchool["exam"];
 }) {
   const [d, setD] = useState<ApplyData>({ ...EMPTY, ...(initial ?? {}) });
   const [step, setStep] = useState(0);
@@ -65,9 +72,11 @@ export function ApplyForm({ levels, boarding, onSubmit, submitLabel = "Send appl
       placeholder={o.ph} onChange={(e) => set(k, e.target.value)} /></Field>
   );
   const steps = ["Your child", "Parents", "Health and more", "Check and send"];
+  const examFor = exam && (!exam.levels.length || exam.levels.includes(d.level as string)) ? exam : null;
   function next(e: FormEvent) {
     e.preventDefault(); setError("");
     if (step === 0 && (!d.gender || !d.level)) return setError("Choose boy or girl, and the class.");
+    if (step === 0 && examFor && examFor.centres.length > 1 && !d.exam_centre_id) return setError("Choose where your child will write the entrance exam.");
     if (step < 3) { setStep(step + 1); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
     setBusy(true);
     const clean: ApplyData = {};
@@ -96,6 +105,13 @@ export function ApplyForm({ levels, boarding, onSubmit, submitLabel = "Send appl
             <Field label="Class you are applying for"><select value={d.level as string} onChange={(e) => set("level", e.target.value)} required><option value="">Choose…</option>{levels.map((l) => <option key={l}>{l}</option>)}</select></Field>
             {txt("previous_school", "Present or last school")}{txt("last_class", "Class there", { max: 40 })}
           </div>
+          {examFor && examFor.centres.length > 0 && (
+            <div className="apply-exam">
+              <p><Icon name="award" size={15} /><b>{examFor.name}</b>{examFor.sit_on ? ` · ${new Date(examFor.sit_on).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}. You get the exam number and PIN as soon as you send this form.</p>
+              <Field label="Where will your child write the exam?"><select value={(d.exam_centre_id as string) ?? ""} onChange={(e) => set("exam_centre_id", e.target.value || null)} required={examFor.centres.length > 1}>
+                <option value="">Choose a centre…</option>{examFor.centres.map((c) => <option key={c.id} value={c.id}>{c.name}{c.address ? ` (${c.address})` : ""}</option>)}</select></Field>
+            </div>
+          )}
           {boarding && (
             <div className="apply-choice" role="radiogroup" aria-label="Day or boarding">
               {[[false, "Day student", "🏠"], [true, "Boarding", "🛏️"]].map(([v, l, em]) => <button type="button" role="radio" aria-checked={d.boarding === v} key={String(v)} className={d.boarding === v ? "on" : ""} onClick={() => set("boarding", v as boolean)}><span>{em as string}</span>{l as string}</button>)}
@@ -164,7 +180,7 @@ export function ApplyPage({ code }: { code: string }) {
   const [s, setS] = useState<PublicSchool | null>(null);
   const [error, setError] = useState("");
   const [mode, setMode] = useState<"apply" | "check">("apply");
-  const [done, setDone] = useState<{ number: string; track_code: string; name: string } | null>(null);
+  const [done, setDone] = useState<{ number: string; track_code: string; name: string; exam: ExamSlip | null } | null>(null);
   useEffect(() => { pub.info(code).then(setS).catch((e) => setError(e.message)); }, [code]);
   useEffect(() => { if (s) document.title = `Apply to ${s.name}`; }, [s]);
   if (error) return <main className="apply-page"><div className="card apply-card"><h1>Page not found</h1><p className="muted">This admissions link is not working. Please ask the school for the right one.</p></div></main>;
@@ -193,7 +209,7 @@ export function ApplyPage({ code }: { code: string }) {
                 {s.test_on && <span style={hue("amber")}><Icon name="calendar" size={14} />Entrance test: {new Date(s.test_on).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>}
                 {s.form_fee ? <span style={hue("green")}><Icon name="banknote" size={14} />Form fee ₦{s.form_fee.toLocaleString()} (paid at the school)</span> : null}
               </div>
-              <ApplyForm levels={s.levels} boarding={s.boarding} onSubmit={async (d) => setDone(await pub.apply(code, d))} />
+              <ApplyForm levels={s.levels} boarding={s.boarding} exam={s.exam} onSubmit={async (d) => setDone(await pub.apply(code, d))} />
             </>
           )}
         </div>
@@ -205,13 +221,14 @@ export function ApplyPage({ code }: { code: string }) {
   );
 }
 
-function Done({ code, s, done }: { code: string; s: PublicSchool; done: { number: string; track_code: string; name: string } }) {
+function Done({ code, s, done }: { code: string; s: PublicSchool; done: { number: string; track_code: string; name: string; exam: ExamSlip | null } }) {
   return (
     <div className="card apply-card apply-done">
       <span className="apply-burst">🎉</span>
       <h2>Thank you! {done.name.split(" ")[0]}'s application is in.</h2>
       <p>Keep these two codes. You need them to check progress and answer an offer.</p>
       <div className="apply-codes"><span><small>Application number</small><b>{done.number}</b></span><span><small>Secret code</small><b>{done.track_code}</b></span></div>
+      {done.exam && <SlipCard x={done.exam} />}
       <p className="muted small">Take a screenshot of this screen now.</p>
       <Uploads code={code} number={done.number} track={done.track_code} kinds={s.doc_kinds} have={[]} />
     </div>
@@ -242,6 +259,53 @@ function Uploads({ code, number, track, kinds, have }: { code: string; number: s
   );
 }
 
+export function SlipCard({ x }: { x: ExamSlip }) {
+  const r = x.result;
+  return (
+    <div className={`apply-slip${r ? ` r-${r.result}` : ""}`}>
+      <div className="row"><b className="grow">{x.exam}</b>{!r && <button className="small-btn no-print" onClick={() => window.print()}>Print slip</button>}</div>
+      <div className="apply-slip-body">
+        {x.photo && <img src={x.photo} alt="" />}
+        <div className="grow">
+          <p className="apply-slip-no">{x.number}</p>
+          <p><b>{x.name}</b> · {x.level}</p>
+          {x.pin && <p>PIN: <b className="mono">{x.pin}</b> <small className="muted">(keep it: you need it for the result)</small></p>}
+          {!r && <>{x.centre && <p>Centre: <b>{x.centre.name}</b>{x.centre.address ? `, ${x.centre.address}` : ""}</p>}
+            {x.sit_on && <p>Date: <b>{new Date(x.sit_on).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</b></p>}
+            {x.subjects.length > 0 && <p className="small">Papers: {x.subjects.join(", ")}</p>}</>}
+        </div>
+      </div>
+      {!r && x.instructions && <p className="small apply-slip-ins">{x.instructions}</p>}
+      {r && <div className="apply-result">
+        <p className="apply-result-head">{r.result === "pass" ? "🎉 Passed" : r.result === "absent" ? "Absent" : "Not passed"}</p>
+        <p>{r.text}</p>
+        {r.scores && <div className="apply-scores">{Object.entries(r.scores).map(([k, v]) => <span key={k}><small>{k}</small><b>{v}</b></span>)}
+          {r.average != null && <span><small>Average</small><b>{r.average}%</b></span>}{r.position && <span><small>Position</small><b>{r.position}</b></span>}</div>}
+      </div>}
+    </div>
+  );
+}
+
+function ResultCheck({ code }: { code: string }) {
+  const [no, setNo] = useState("");
+  const [pin, setPin] = useState("");
+  const [x, setX] = useState<ExamSlip | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="apply-resultcheck">
+      <h3><Icon name="award" size={16} />Entrance exam: check with exam number and PIN</h3>
+      <form className="row wrap apply-check" onSubmit={async (e) => { e.preventDefault(); setError(""); setBusy(true); try { setX(await pub.result(code, no, pin)); } catch (err) { setX(null); setError(err instanceof Error ? err.message : "Not found"); } finally { setBusy(false); } }}>
+        <Field label="Exam number"><input value={no} onChange={(e) => setNo(e.target.value)} placeholder="JMC27/02/0145" required /></Field>
+        <Field label="PIN"><input value={pin} onChange={(e) => setPin(e.target.value)} inputMode="numeric" maxLength={8} required /></Field>
+        <button className="primary" disabled={busy}>Check</button>
+      </form>
+      {error && <p className="error">{error}</p>}
+      {x && (x.published ? <SlipCard x={x} /> : <><SlipCard x={x} /><p className="muted small">Results are not out yet. Check again later.</p></>)}
+    </div>
+  );
+}
+
 function Check({ code, s, start }: { code: string; s: PublicSchool; start: { number: string; track_code: string } | null }) {
   const [number, setNumber] = useState(start?.number ?? "");
   const [track, setTrack] = useState(start?.track_code ?? "");
@@ -258,6 +322,7 @@ function Check({ code, s, start }: { code: string; s: PublicSchool; start: { num
         <button className="primary" disabled={busy}>Check</button>
       </form>
       {error && <p className="error">{error}</p>}
+      {!st && <ResultCheck code={code} />}
       {st && (
         <div className="apply-status">
           <h2>{st.name} <small className="muted">· {st.level}</small></h2>
@@ -266,6 +331,7 @@ function Check({ code, s, start }: { code: string; s: PublicSchool; start: { num
           )}
           <p className={`apply-status-text s-${st.status}`}>{st.text}</p>
           {st.test && st.test.on && <p className="hint-line"><Icon name="calendar" size={14} />Test: {new Date(st.test.on).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}{st.test.venue ? ` at ${st.test.venue}` : ""}. Bring a pen, pencil and this application number.</p>}
+          {st.exam && <SlipCard x={st.exam} />}
           {st.offer && (
             <div className="apply-offer">
               <span className="apply-burst sm">🎓</span>

@@ -88,7 +88,17 @@ def school_public(school: School, st: AdmissionSettings, db: Session) -> dict:
     boarding = bool(db.scalar(select(Branch.id).where(Branch.school_id == school.id, Branch.has_boarding.is_(True))))
     return {"name": school.name, "logo": school.logo, "colour": school.colour, "motto": school.motto, "address": school.address, "phone": school.phone,
             "email": school.email, "open": st.is_open, "session": st.session_label, "levels": st.levels or [], "intro": st.intro, "form_fee": st.form_fee,
-            "test_on": st.test_on.isoformat() if st.test_on else None, "test_venue": st.test_venue, "boarding": boarding, "doc_kinds": DOC_KINDS}
+            "test_on": st.test_on.isoformat() if st.test_on else None, "test_venue": st.test_venue, "boarding": boarding, "doc_kinds": DOC_KINDS,
+            "exam": open_exam_public(db, school.id)}
+
+
+def open_exam_public(db: Session, school_id: uuid.UUID) -> dict | None:
+    from app.api.exams import centres_of, open_exam_for
+    e = open_exam_for(db, school_id)
+    if not e:
+        return None
+    return {"name": e.name, "sit_on": e.sit_on.isoformat() if e.sit_on else None, "levels": e.levels or [], "subjects": [x["name"] for x in e.subjects or []],
+            "centres": [{"id": str(c.id), "code": c.code, "name": c.name, "address": c.address} for c in centres_of(db, e)]}
 
 
 # ---------- The public form (no login) ----------
@@ -135,6 +145,7 @@ class ApplyIn(BaseModel):
     parent2_phone: str | None = Field(default=None, max_length=32)
     sibling_note: str | None = Field(default=None, max_length=200)
     heard_from: str | None = Field(default=None, max_length=60)
+    exam_centre_id: uuid.UUID | None = None     # where the child will sit the entrance exam
     website: str | None = None          # left empty by people; robots fill it in
 
     @field_validator("parent_email", mode="before")
@@ -165,7 +176,7 @@ def make_application(db: Session, school: School, st: AdmissionSettings, data: A
     if dup:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{data.first_name} has already applied (number {dup.number}). Use “Check my application” to follow it.")
     a = Application(school_id=school.id, number=next_number(db, school.id), track_code=secrets.token_hex(3).upper(), source=source,
-                    **data.model_dump(exclude={"website", "parent_phone", "parent2_phone", "parent_email"}),
+                    **data.model_dump(exclude={"website", "parent_phone", "parent2_phone", "parent_email", "exam_centre_id"}),
                     parent_phone=phone, parent2_phone=normalize_phone(data.parent2_phone) if data.parent2_phone else None,
                     parent_email=str(data.parent_email).lower() if data.parent_email else None, scores={}, history=[])
     log(a, "Applied online" if source == "online" else "Application taken at the school office", by)
@@ -184,10 +195,23 @@ def public_apply(code: str, data: ApplyIn, db: Session = Depends(get_db)):
     if st.levels and data.level not in st.levels:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The school is not taking new students into that class")
     a = make_application(db, school, st, data, "online", None)
+    exam = book_exam(db, a, data.exam_centre_id, None)
     rights.notify_heads(db, school, f"New application: {a.first_name} {a.last_name} for {a.level} ({a.number}).", kind="info", icon="user-plus",
                         link=f"#/school/{school.id}/admissions")
     db.commit()
-    return {"number": a.number, "track_code": a.track_code, "name": f"{a.first_name} {a.last_name}"}
+    return {"number": a.number, "track_code": a.track_code, "name": f"{a.first_name} {a.last_name}", "exam": exam}
+
+
+def book_exam(db: Session, a: Application, centre_id: uuid.UUID | None, by: str | None) -> dict | None:
+    """If an entrance exam is open for this class and books people itself, give the child an exam number and PIN now."""
+    from app.api.exams import centres_of, open_exam_for, register, slip
+    e = open_exam_for(db, a.school_id, a.level)
+    if not e or not e.auto_register:
+        return None
+    cents = centres_of(db, e)
+    ce = next((c for c in cents if c.id == centre_id), None) or (cents[0] if cents else None)
+    c = register(db, e, a, ce, by)
+    return slip(db, db.get(School, a.school_id), e, c, a, True)
 
 
 def tracked(db: Session, code: str, number: str, track: str) -> tuple[School, AdmissionSettings, Application]:
@@ -210,7 +234,13 @@ def public_status(code: str, number: str = Query(max_length=30), track: str = Qu
             "test": {"on": st.test_on.isoformat() if st.test_on else None, "venue": st.test_venue} if a.status == "test_booked" else None,
             "offer": {"class_name": c.name if c else a.level, "boarding": a.boarding, "expires": a.offer_expires.isoformat() if a.offer_expires else None,
                       "note": a.offer_note, "session": st.session_label} if a.status in ("offered", "accepted", "enrolled") else None,
-            "can_respond": a.status == "offered", "documents": docs, "school": {"name": school.name, "phone": school.phone}}
+            "can_respond": a.status == "offered", "documents": docs, "school": {"name": school.name, "phone": school.phone}, "exam": exam_slip(db, school, a)}
+
+
+def exam_slip(db: Session, school: School, a: Application) -> dict | None:
+    from app.api.exams import candidate_for, slip
+    x = candidate_for(db, a)
+    return slip(db, school, x[0], x[1], a, True) if x else None
 
 
 class RespondIn(BaseModel):
@@ -320,8 +350,10 @@ def overview(school_id: uuid.UUID, user: User = Depends(current_user), db: Sessi
         have = db.scalar(select(func.count()).select_from(Student).where(Student.class_id.in_([c.id for c in cs] or [uuid.uuid4()]), Student.status == StudentStatus.active)) or 0
         incoming = sum(1 for a in apps if a.level == lv and a.status in ("offered", "accepted"))
         places.append({"level": lv, "capacity": cap, "students": have, "offered": incoming, "free": max(0, cap - have - incoming), "applied": sum(1 for a in apps if a.level == lv)})
+    from app.models import ExamCandidate
+    nums = {c.application_id: c.number for c in db.scalars(select(ExamCandidate).where(ExamCandidate.application_id.in_([a.id for a in apps] or [uuid.uuid4()])))}
     out = {"settings": settings_out(st), "school": school_public(school, st, db), "statuses": {k: {"label": v[0], "icon": v[1], "hue": v[2]} for k, v in STATUSES.items()},
-           "counts": counts, "applications": [row(a, classes, today, docs) for a in apps], "places": places,
+           "counts": counts, "applications": [{**row(a, classes, today, docs), "exam_number": nums.get(a.id)} for a in apps], "places": places,
            "classes": [{"id": str(c.id), "name": c.name, "level": c.level} for c in classes.values()], "levels": LEVELS, "insights": insights(apps, st, today, places)}
     db.commit()
     return out
@@ -396,6 +428,8 @@ def new_link(school_id: uuid.UUID, user: User = Depends(current_user), db: Sessi
 def office_apply(school_id: uuid.UUID, data: ApplyIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     school = need_school(db, user, school_id)
     a = make_application(db, school, settings_for(db, school_id), data, "office", user.full_name)
+    if data.exam_centre_id:
+        book_exam(db, a, data.exam_centre_id, user.full_name)
     db.commit()
     return {"id": str(a.id), "number": a.number, "track_code": a.track_code}
 

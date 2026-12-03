@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorText, getToken, type NewLogin } from "./api";
 import { ApplyForm, type ApplyData, type PublicSchool } from "./Apply";
+import ExamView from "./EntranceExam";
 import { makeThumb } from "./StudentYear";
 import { InsightList, useBusy } from "./GrowthBits";
 import type { Insight } from "./growthApi";
@@ -16,7 +17,7 @@ interface Settings { is_open: boolean; code: string; session_label: string | nul
 interface Row { id: string; number: string; status: string; label: string; icon: string; hue: string; first_name: string; middle_name: string | null; last_name: string;
   gender: string; level: string; boarding: boolean; age: number | null; date_of_birth: string | null; photo: string | null; previous_school: string | null; parent_name: string;
   parent_phone: string; source: string; scores: Record<string, number>; score_total: number | null; offer_class: string | null; offer_expires: string | null;
-  student_id: string | null; applied_at: string; docs: number; sibling_note: string | null; alert: boolean }
+  student_id: string | null; applied_at: string; docs: number; sibling_note: string | null; alert: boolean; exam_number?: string | null }
 interface Detail extends Row { track_code: string; last_class: string | null; state_of_origin: string | null; lga: string | null; religion: string | null; allergies: string | null;
   conditions: string | null; support_needs: string | null; parent_relationship: string; parent_email: string | null; parent_occupation: string | null; home_address: string | null;
   parent2_name: string | null; parent2_relationship: string | null; parent2_phone: string | null; heard_from: string | null; interview: string | null; staff_note: string | null;
@@ -64,6 +65,7 @@ export default function AdmissionsPage({ schoolId }: { schoolId: string }) {
   const [pick, setPick] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   const [modal, setModal] = useState<null | "settings" | "add" | "marks" | "poster">(null);
+  const [view, setView] = useState<"apps" | "exam">("apps");
   const canChange = useCanChange();
   const load = () => aapi.overview(schoolId).then(setD).catch((e) => setError(errorText(e)));
   useEffect(() => { void load(); }, [schoolId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -75,6 +77,7 @@ export default function AdmissionsPage({ schoolId }: { schoolId: string }) {
   }, [d, status, level, q]);
   if (error) return <p className="error">{error}</p>;
   if (!d) return <div className="skeleton" aria-hidden="true"><span /><span /><span /></div>;
+  if (view === "exam") return <ExamView schoolId={schoolId} onBack={() => { setView("apps"); void load(); }} />;
   const st = d.settings;
   const bulk = async (to: string) => { await aapi.bulk(schoolId, [...pick], to); setPick(new Set()); void load(); };
   return (
@@ -126,7 +129,8 @@ export default function AdmissionsPage({ schoolId }: { schoolId: string }) {
       <div className="toolbar">
         <label className="search grow"><Icon name="search" size={17} /><input placeholder="Search by name, number or parent's phone" value={q} onChange={(e) => setQ(e.target.value)} /></label>
         <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Class"><option value="">All classes</option>{[...new Set(d.applications.map((a) => a.level))].map((l) => <option key={l}>{l}</option>)}</select>
-        {canChange && <button className="with-icon" onClick={() => setModal("marks")}><Icon name="clipboard-list" size={15} />Test marks</button>}
+        <button className="with-icon ex-open" onClick={() => setView("exam")}><Icon name="award" size={15} />Entrance exam</button>
+        {canChange && <button className="with-icon" onClick={() => setModal("marks")}><Icon name="clipboard-list" size={15} />Quick test marks</button>}
         {canChange && <button className="primary with-icon" onClick={() => setModal("add")}><Icon name="plus" size={15} />Walk-in application</button>}
       </div>
       {pick.size > 0 && canChange && (
@@ -151,7 +155,7 @@ export default function AdmissionsPage({ schoolId }: { schoolId: string }) {
               <button className="adm-row-main" onClick={() => setOpen(a.id)}>
                 <Pic r={a} />
                 <span className="adm-who"><b>{a.first_name} {a.last_name}</b>
-                  <small className="muted">{a.number} · {a.gender === "female" ? "Girl" : "Boy"}{a.age != null ? `, ${a.age}` : ""} · {a.parent_name}</small></span>
+                  <small className="muted">{a.number}{a.exam_number ? ` · exam ${a.exam_number}` : ""} · {a.gender === "female" ? "Girl" : "Boy"}{a.age != null ? `, ${a.age}` : ""} · {a.parent_name}</small></span>
                 <span className="class-chip" style={hue("orange")}>{a.level}</span>
                 {a.boarding && <span className="hue-chip hide-small" style={hue("indigo")}><Icon name="bed" size={11} />Boarding</span>}
                 <span className="adm-icons hide-small">

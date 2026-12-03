@@ -4,6 +4,7 @@
     python -m app.demo results                  scores, homework and report cards for one class (and half a sheet for another)
     python -m app.demo results "Jesuit" "JSS 2C"   choose the school (part of its name) and the class
     python -m app.demo discipline "Jesuit"        discipline reports at every stage: POD, principal, house master, detention, suspension
+    python -m app.demo exam "Jesuit"              a common entrance exam: 8 centres, about 240 candidates, marks in, ready for the cut-off
 
 On the server:  sudo bash /opt/school-platform/server/demo.sh results
 It never overwrites marks someone has typed: it only fills empty ones.
@@ -682,10 +683,94 @@ def discipline(school_part: str | None = None, class_name: str | None = None) ->
           + "; a student's tip about the SS 2 boys" + (f"; {lad.full_name} reached 10 demerit points (opened by itself)" if lc else ""))
 
 
+BOYS = ["Chinedu", "Emeka", "Tunde", "Ibrahim", "Musa", "Chukwuemeka", "Olumide", "Segun", "Ifeanyi", "Obinna", "Kelechi", "Uche", "Yusuf", "Femi", "Daniel",
+        "David", "Samuel", "Joshua", "Victor", "Somto", "Tobenna", "Ebuka", "Kayode", "Babajide", "Aliyu", "Nnamdi", "Chiedu", "Ikenna", "Osas", "Efosa"]
+GIRLS = ["Adaeze", "Chiamaka", "Ngozi", "Funmilayo", "Aisha", "Fatima", "Blessing", "Precious", "Ifeoma", "Amaka", "Temitope", "Bisola", "Zainab", "Chioma",
+         "Kemi", "Esther", "Deborah", "Grace", "Oluchi", "Nkechi", "Tolulope", "Halima", "Ebere", "Ozioma", "Somadina", "Osaze", "Ivie", "Eniola", "Ruth", "Mercy"]
+SURNAMES = ["Okafor", "Adeyemi", "Bello", "Eze", "Okonkwo", "Ibrahim", "Ogunleye", "Nwachukwu", "Abubakar", "Uzoma", "Okeke", "Adebayo", "Chukwu", "Ojo", "Obi",
+            "Mohammed", "Nwosu", "Balogun", "Igwe", "Onyekachi", "Amadi", "Ekwueme", "Bassey", "Etim", "Effiong", "Okoro", "Ogbonna", "Anyanwu", "Ikiriko", "Briggs",
+            "Oyelaran", "Danjuma", "Ugwu", "Ezeh", "Akpan", "Udo", "Lawal", "Salami", "Osagie", "Iyamu"]
+CENTRES = [("01", "School campus", "Main hall, the school"), ("02", "Lagos (Ikeja)", "St. Leo's Parish Hall, Ikeja"), ("03", "Lagos (Lekki)", "Holy Trinity Hall, Lekki Phase 1"),
+           ("04", "Abuja", "Our Lady Queen of Nigeria Pro-Cathedral Hall, Garki"), ("05", "Port Harcourt", "Corpus Christi Hall, GRA"),
+           ("06", "Enugu", "Holy Ghost Cathedral Hall"), ("07", "Owerri", "Assumpta Cathedral Hall"), ("08", "Benin City", "St. Paul's Parish Hall, GRA")]
+
+
+def exam(school_part: str | None = None, level: str | None = None) -> None:
+    """A common entrance exam in full swing: centres, about 240 candidates with exam numbers and PINs, marks typed in, results not out yet."""
+    from app.api.admissions import log as alog, next_number, settings_for
+    from app.api.exams import apply_marks, register
+    from app.models import Application, EntranceExam, ExamCentre
+    db = SessionLocal()
+    schools = list(db.scalars(select(School).order_by(School.name)))
+    matching = [s for s in schools if not school_part or school_part.lower() in s.name.lower()] or schools
+    school = matching[0] if matching else None
+    if not school:
+        print("No school yet.")
+        return
+    print(f"School: {school.name}")
+    if db.scalar(select(EntranceExam.id).where(EntranceExam.school_id == school.id).limit(1)):
+        print("  This school already has an entrance exam: nothing added.")
+        return
+    rnd = random.Random(27)
+    st = settings_for(db, school.id)
+    lv = level or "JSS 1"
+    st.is_open, st.levels = True, sorted(set((st.levels or []) + [lv]))
+    short = "".join(w[0] for w in school.name.split() if w[0].isalpha())[:4].upper() or "EX"
+    yy = (datetime.now(timezone.utc).year + 1) % 100
+    sit = (datetime.now(timezone.utc) - timedelta(days=4)).replace(hour=8, minute=0, second=0, microsecond=0)
+    e = EntranceExam(id=uuid.uuid4(), school_id=school.id, name=f"Common entrance {st.session_label or ''}".strip(), levels=[lv], sit_on=sit,
+                     subjects=[{"name": "Mathematics", "max": 100}, {"name": "English", "max": 100}, {"name": "General paper", "max": 50}],
+                     prefix=f"{short}{yy:02d}", status="open", auto_register=True, show_scores=True, history=[],
+                     instructions="Arrive by 7:30 am with two HB pencils, a pen, an eraser, this exam slip and a passport photograph. No phones or calculators.")
+    db.add(e)
+    db.flush()
+    cents = []
+    for i, (code, name, addr) in enumerate(CENTRES):
+        ce = ExamCentre(id=uuid.uuid4(), exam_id=e.id, code=code, name=name, address=addr, capacity=80 if i == 0 else 60, position=i,
+                        supervisor=f"{rnd.choice(['Mr', 'Mrs', 'Rev. Fr.', 'Sr.'])} {rnd.choice(SURNAMES)}", phone=f"080{rnd.randint(30000000, 99999999)}")
+        db.add(ce)
+        cents.append(ce)
+    db.flush()
+    weights = [10, 9, 7, 6, 5, 4, 3, 3]
+    n = 0
+    for k in range(240):
+        girl = rnd.random() < .48
+        first, last = rnd.choice(GIRLS if girl else BOYS), rnd.choice(SURNAMES)
+        ce = rnd.choices(cents, weights)[0]
+        a = Application(school_id=school.id, number=next_number(db, school.id), track_code=secrets.token_hex(3).upper(), source="online", status="new",
+                        first_name=first, last_name=last, middle_name=rnd.choice(BOYS + GIRLS) if rnd.random() < .5 else None, gender="female" if girl else "male",
+                        date_of_birth=date(datetime.now().year - rnd.choice([10, 11, 11, 12]), rnd.randint(1, 12), rnd.randint(1, 28)), level=lv,
+                        boarding=rnd.random() < .7, previous_school=rnd.choice(["Corona School", "Holy Child Primary", "Greensprings", "St. Mary's Primary", "Command Children School",
+                                                                                "Atlantic Hall Primary", "Grace Primary", "Model Primary School"]),
+                        parent_name=f"{'Mrs' if rnd.random() < .5 else 'Mr'} {rnd.choice(BOYS + GIRLS)} {last}", parent_phone=f"+23480{rnd.randint(30000000, 99999999)}",
+                        heard_from=rnd.choice(["Another parent", "Church or mosque", "Social media", "Our website"]), scores={}, history=[])
+        db.add(a)
+        db.flush()
+        alog(a, "Applied online")
+        c = register(db, e, a, ce, None)
+        # About 1 in 20 did not come; the rest have marks.
+        if rnd.random() < .05:
+            apply_marks(db, e, c, {}, True)
+        else:
+            ability = rnd.gauss(56, 15) + (4 if ce.code in ("02", "03", "04") else 0)
+            marks = {s["name"]: max(0, min(s["max"], round(s["max"] * (ability + rnd.gauss(0, 9)) / 100))) for s in e.subjects}
+            apply_marks(db, e, c, marks, False)
+        n += 1
+    e.status = "closed"
+    e.history = [{"at": (sit - timedelta(days=30)).isoformat(), "text": "Set up", "by": "Sample data"},
+                 {"at": (sit - timedelta(days=28)).isoformat(), "text": "Registration open", "by": "Sample data"},
+                 {"at": (sit + timedelta(days=1)).isoformat(), "text": f"Marks typed for {n} candidates", "by": "Sample data"}]
+    db.commit()
+    print(f"  {e.name} for {lv}: {len(cents)} centres, {n} candidates (exam numbers like {e.prefix}/02/0001), marks in for everyone who sat.")
+    print("  Next: open Admissions -> Entrance exam, try cut-offs, publish, then offer places to those who passed.")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args or args[0] not in ("results", "discipline"):
+    if not args or args[0] not in ("results", "discipline", "exam"):
         print(__doc__)
+    elif args[0] == "exam":
+        exam(*(args[1:3]))
     elif args[0] == "discipline":
         discipline(*(args[1:3]))
     else:

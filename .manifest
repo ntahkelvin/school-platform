@@ -35,6 +35,7 @@ backend/alembic/versions/0028_score_checks.py
 backend/alembic/versions/0029_score_book.py
 backend/alembic/versions/0030_probation_and_weights.py
 backend/alembic/versions/0031_discipline.py
+backend/alembic/versions/0032_entrance_exam.py
 backend/app/__init__.py
 backend/app/api/__init__.py
 backend/app/api/academics.py
@@ -53,6 +54,7 @@ backend/app/api/dashboard.py
 backend/app/api/deps.py
 backend/app/api/discipline.py
 backend/app/api/electives.py
+backend/app/api/exams.py
 backend/app/api/family.py
 backend/app/api/growth.py
 backend/app/api/imports.py
@@ -133,6 +135,7 @@ frontend/src/DailyTabs.tsx
 frontend/src/Dashboard.tsx
 frontend/src/Discipline.tsx
 frontend/src/Electives.tsx
+frontend/src/EntranceExam.tsx
 frontend/src/FacilitiesTab.tsx
 frontend/src/Family.tsx
 frontend/src/FamilyAdmin.tsx
